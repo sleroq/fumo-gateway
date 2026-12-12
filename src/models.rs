@@ -93,7 +93,7 @@ async fn discover(
             && session.is_legacy()
         {
             // Codex selects its catalog by Codex CLI version, not Fumo's version.
-            request = request.query(&[("client_version", "0.167.0")]);
+            request = request.query(&[("client_version", "0.177.4")]);
         }
         let response = request.send().await?;
         ensure!(
@@ -236,7 +236,7 @@ mod tests {
                 }
                 let request = String::from_utf8(request).unwrap().to_lowercase();
                 let path = if legacy {
-                    "/models?client_version=0.167.0"
+                    "/models?client_version=0.177.4"
                 } else {
                     "/models"
                 };
