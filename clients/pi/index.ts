@@ -5,6 +5,7 @@ import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { codexImages, imageModel } from "./images.js";
 import { discoverModels, modelMetadata, nativeModelId, type CatalogEntry } from "../catalog.js";
 
 const catalog = getBuiltinModels("openai");
@@ -76,7 +77,15 @@ async function fetchModels(context: RefreshModelsContext, baseUrl: string) {
   if (!key) throw new Error("Run /login fumo before refreshing models.");
   baseUrl = credential?.env?.FUMO_BASE_URL ?? baseUrl;
   const entries = await discoverModels(baseUrl, key, context.signal);
-  return entries.map((entry) => toPiModel(entry, baseUrl));
+  return entries.flatMap((entry) => {
+    const chat = toPiModel(entry, baseUrl);
+    const constraints = entry.request_constraints?.responses;
+    if (chat.api === "openai-responses" && constraints?.function_tools === "flat" &&
+        constraints.instructions !== undefined && !constraints.unsupported_tools.includes("image_generation")) {
+      return [chat, imageModel(chat)];
+    }
+    return [chat];
+  });
 }
 
 type ResponsesModel = Parameters<ProviderStreams["stream"]>[0];
@@ -154,7 +163,8 @@ function completedEvent(lines: string[]) {
 
 async function legacyFetch(fetcher: typeof fetch, ...args: Parameters<typeof fetch>): Promise<Response> {
   const response = await fetcher(...args);
-  if (!response.ok || !response.body || !/^text\/event-stream(?:\s*;|\s*$)/i.test(response.headers.get("content-type") ?? "")) return response;
+  const contentType = response.headers.get("content-type");
+  if (!response.ok || !response.body || (contentType && !/^text\/event-stream(?:\s*;|\s*$)/i.test(contentType))) return response;
 
   let pending = "";
   let lines: string[] = [];
@@ -213,7 +223,8 @@ function responsesApi(): ProviderStreams {
 
 export function createFumoProvider({ baseUrl = "http://localhost:8080/v1" }: FumoProviderOptions = {}) {
   const apiKey = envApiKeyAuth("Fumo client API key", ["FUMO_PI_KEY"]);
-  return createProvider({
+  const responses = responsesApi();
+  const provider = createProvider({
     id: "fumo",
     name: "Fumo gateway",
     baseUrl,
@@ -240,10 +251,18 @@ export function createFumoProvider({ baseUrl = "http://localhost:8080/v1" }: Fum
     models: [],
     fetchModels: (context) => fetchModels(context, baseUrl),
     api: {
-      "openai-responses": responsesApi(),
+      "openai-responses": responses,
       "openai-completions": openAICompletionsApi(),
     },
+    images: {
+      "fumo-codex-images": codexImages(responses, findChat),
+    },
   });
+  return provider;
+
+  function findChat(id: string): ReturnType<typeof toPiModel> | undefined {
+    return provider.getModels().find((model) => model.id === id);
+  }
 }
 
 const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });

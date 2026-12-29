@@ -37,7 +37,7 @@
 
 ### Explicitly out of scope
 
-Universal protocol translation, automatic model-family guessing, cross-provider fallback, image generation, provider-hosted tools.
+Universal protocol translation, automatic model-family guessing, cross-provider fallback, provider-hosted tools other than legacy Codex image generation.
 
 **Acceptance:** Pi agent can complete multi-turn tool-using sessions through Codex and the supported Go/Zen protocols, including through an outbound proxy, with working refresh, cancellation, and metrics.
 

@@ -305,6 +305,61 @@ test("legacy Responses metadata drives native flat tools and instructions", asyn
   for (const field of legacy.request_constraints.responses.omit) expect(payload).not.toHaveProperty(field);
 });
 
+test("only eligible Codex subscriptions expose Pi images and use the authenticated Responses stream", async () => {
+  const { runtime } = await createRuntime(undefined, "https://gateway.example.test/v1");
+  await login(runtime);
+  const constraints = entries[0].request_constraints!.responses;
+  const legacy = {
+    ...gatewayCatalog.data[0], id: "legacy/alias",
+    request_constraints: { responses: {
+      ...constraints, function_tools: "flat", instructions: "Default instructions",
+      unsupported_tools: constraints.unsupported_tools.filter((tool) => tool !== "image_generation"),
+    } },
+  };
+  const fetch = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ data: [...gatewayCatalog.data, legacy] }));
+  expect((await runtime.refresh(refresh)).errors.size).toBe(0);
+  const images = await runtime.getAvailableOfType("image", "fumo");
+  expect(images.map(({ id }) => id)).toEqual([legacy.id]);
+  expect(runtime.getModel("fumo", legacy.id)?.api).toBe("openai-responses");
+
+  const item = { type: "image_generation_call", status: "completed", result: "aW1hZ2U=" };
+  const done = { type: "response.output_item.done", output_index: 0, item };
+  const terminal = { type: "response.done", response: {
+    id: "generated", status: "completed", output: [item], usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
+  } };
+  function stream(...events: unknown[]) {
+    return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  }
+  function generate(signal?: AbortSignal) {
+    return runtime.generateImages(images[0], { input: [
+      { type: "text", text: "Draw a fox" }, { type: "image", mimeType: "image/png", data: "cmVm" },
+    ] }, { signal });
+  }
+  fetch.mockResolvedValueOnce(stream(done, terminal));
+  const result = await generate();
+  expect(result.errorMessage).toBeUndefined();
+  expect(result).toMatchObject({ stopReason: "stop", responseId: "generated", usage: { totalTokens: 5 } });
+  expect(result.output).toEqual([{ type: "image", mimeType: "image/png", data: item.result }]);
+  const request = new Request(...fetch.mock.calls[1]);
+  expect(request.url).toBe("https://gateway.example.test/v1/responses");
+  expect(request.headers.get("authorization")).toBe("Bearer fixture-client-key");
+  expect(await request.json()).toMatchObject({
+    model: legacy.id, stream: true, store: false, tool_choice: { type: "image_generation" },
+    tools: [{ type: "image_generation", output_format: "png" }],
+    input: [{ role: "user", content: [{ type: "input_text", text: "Draw a fox" }, { type: "input_image", image_url: "data:image/png;base64,cmVm" }] }],
+  });
+  // The production Codex route can omit Content-Type.
+  fetch.mockResolvedValueOnce(new Response(stream(terminal).body));
+  expect((await generate()).output).toEqual(result.output);
+  fetch.mockResolvedValueOnce(stream(done));
+  expect(await generate()).toMatchObject({ stopReason: "error", output: [] });
+  fetch.mockResolvedValueOnce(stream({ type: "response.completed", response: { status: "completed", output: [] } }));
+  expect(await generate()).toMatchObject({ stopReason: "error", output: [] });
+  expect(await generate(AbortSignal.abort())).toMatchObject({ stopReason: "aborted", output: [] });
+});
+
 test("legacy Responses adapts streamed Codex terminal events for both Pi adapters", async () => {
   const legacy = {
     ...gatewayCatalog.data[0], id: "legacy/example",

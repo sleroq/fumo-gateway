@@ -186,10 +186,21 @@ fn with_constraints(model: Value, auth: &ProviderAuth) -> Value {
         }
         object.insert(key.clone(), value.clone());
     }
+    let mut unsupported_tools = vec![
+        "file_search",
+        "code_interpreter",
+        "computer_use_preview",
+        "mcp",
+        "tool_search",
+        "programmatic_tool_calling",
+    ];
+    if !session.is_legacy() {
+        unsupported_tools.insert(0, "image_generation");
+    }
     let mut constraints = json!({"responses": {
         "omit": ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_options", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id"],
         "function_tools": "namespaced-or-additional",
-        "unsupported_tools": ["image_generation", "file_search", "code_interpreter", "computer_use_preview", "mcp", "tool_search", "programmatic_tool_calling"]
+        "unsupported_tools": unsupported_tools
     }});
     if session.is_legacy() {
         constraints["responses"]["function_tools"] = json!("flat");
@@ -288,6 +299,10 @@ mod tests {
             let mut fixture: Value =
                 serde_json::from_str(include_str!("../tests/fixtures/model-catalog.json")).unwrap();
             if legacy {
+                fixture["data"][2]["request_constraints"]["responses"]["unsupported_tools"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|tool| tool != "image_generation");
                 fixture["data"][2]["request_constraints"]["responses"]["function_tools"] =
                     json!("flat");
                 fixture["data"][2]["request_constraints"]["responses"]["instructions"] =
