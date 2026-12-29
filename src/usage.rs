@@ -58,7 +58,7 @@ impl Attempt {
         }
     }
 
-    pub fn body(mut self, upstream: reqwest::Response) -> Body {
+    pub fn body(mut self, upstream: reqwest::Response, requested_stream: bool) -> Body {
         let status = upstream.status();
         let mut remaining = upstream.content_length();
         if matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
@@ -75,7 +75,7 @@ impl Attempt {
             .headers()
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
+            .map_or(requested_stream, |v| {
                 v.split(';')
                     .next()
                     .unwrap_or_default()

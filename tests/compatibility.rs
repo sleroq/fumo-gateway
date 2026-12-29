@@ -520,18 +520,13 @@ async fn usage_accounts_for_native_json_and_streams_and_isolates_clients() {
             } else {
                 assert!(sent.get("stream_options").is_none());
             }
-            let mime = if stream {
-                "text/event-stream; charset=utf-8"
-            } else {
-                "application/json"
+            let headers = match (path, stream) {
+                // Codex can send a stream without a Content-Type header.
+                ("responses", true) => "",
+                (_, true) => "Content-Type: text/event-stream; charset=utf-8\r\n",
+                (_, false) => "Content-Type: application/json\r\n",
             };
-            reply(
-                &mut socket,
-                "200 OK",
-                &format!("Content-Type: {mime}\r\n"),
-                body,
-            )
-            .await;
+            reply(&mut socket, "200 OK", headers, body).await;
         }
         let (mut socket, _) = origin.accept().await.unwrap();
         let (_, sent) = request(&mut socket).await;

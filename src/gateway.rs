@@ -265,7 +265,12 @@ async fn forward(gateway: &Gateway, client: &str, request: Request<Body>, path: 
     } else {
         None
     };
-    let (provider, model, body) = match route_request(
+    let Routed {
+        provider,
+        model,
+        body,
+        stream,
+    } = match route_request(
         decoded.as_deref().unwrap_or(&body),
         &gateway.providers,
         path,
@@ -323,7 +328,7 @@ async fn forward(gateway: &Gateway, client: &str, request: Request<Body>, path: 
     if status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED {
         headers.remove(header::CONTENT_LENGTH);
     }
-    let mut response = Response::new(attempt.body(upstream));
+    let mut response = Response::new(attempt.body(upstream, stream));
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     response
@@ -346,11 +351,18 @@ fn decode_zstd(body: &[u8]) -> Result<Vec<u8>, (StatusCode, &'static str)> {
     Ok(decoded)
 }
 
+struct Routed<'a> {
+    provider: &'a Provider,
+    model: String,
+    body: Vec<u8>,
+    stream: bool,
+}
+
 fn route_request<'a>(
     body: &[u8],
     providers: &'a [Provider],
     path: &str,
-) -> Result<(&'a Provider, String, Vec<u8>), &'static str> {
+) -> Result<Routed<'a>, &'static str> {
     let mut value: Value = serde_json::from_slice(body).map_err(|_| "invalid_request")?;
     let model = value
         .get("model")
@@ -371,10 +383,8 @@ fn route_request<'a>(
         .map_or(native, String::as_str)
         .to_owned();
     value["model"] = Value::String(native.clone());
-    if provider.config.include_stream_usage
-        && path == "/chat/completions"
-        && value["stream"] == true
-    {
+    let stream = value["stream"] == true;
+    if provider.config.include_stream_usage && path == "/chat/completions" && stream {
         if value.get("stream_options").is_none() {
             value["stream_options"] = json!({"include_usage":true});
         } else if let Some(options) = value["stream_options"].as_object_mut() {
@@ -382,7 +392,12 @@ fn route_request<'a>(
         }
     }
     let body = serde_json::to_vec(&value).map_err(|_| "invalid_request")?;
-    Ok((provider, native, body))
+    Ok(Routed {
+        provider,
+        model: native,
+        body,
+        stream,
+    })
 }
 
 pub(crate) fn body_error(err: axum::Error) -> Response {
