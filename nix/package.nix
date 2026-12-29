@@ -6,6 +6,7 @@
   cacert,
   pkg-config,
   rustPlatform,
+  sqlite,
   zstd,
 }:
 let
@@ -63,6 +64,7 @@ rustPlatform.buildRustPackage {
   ];
   buildInputs = [
     aws-lc
+    sqlite
     zstd
   ];
   preBuild = ''

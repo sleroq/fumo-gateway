@@ -61,6 +61,8 @@ test("admin session persists through reload and logs out", async () => {
                           { status: 401 },
                       );
 
+                  if (path === "/admin/api/usage")
+                      return Response.json({ clients: {} });
                   if (path.endsWith("/auth/disconnect")) {
                       connected = false;
                       return Response.json({ status: "login_required" });
@@ -150,3 +152,83 @@ test("admin session persists through reload and logs out", async () => {
         fixture?.stop(true);
     }
 }, 60000);
+
+test("client usage loads after unlock, drills down and retries the selected period", async () => {
+    const vite = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+    await vite.listen();
+
+    const browser = await chromium.launch({
+        executablePath: process.env.CHROME_PATH || undefined,
+    });
+    try {
+        const page = await browser.newPage({ viewport: { width: 360, height: 800 } });
+        page.setDefaultTimeout(5000);
+
+        const periods: string[] = [];
+        let unlocked = false;
+        const totals = {
+            requests: 9,
+            failures: 2,
+            input_tokens: 120,
+            cached_tokens: 30,
+            output_tokens: 80,
+            reasoning_tokens: 25,
+            missing_usage: 1,
+            last_used: 1735689600,
+        };
+
+        await page.route("**/admin/api/**", (route) => {
+            const request = route.request();
+            const url = new URL(request.url());
+            if (url.pathname.endsWith("/session")) {
+                unlocked = request.method() === "POST";
+                return route.fulfill({ json: {} });
+            }
+            if (url.pathname.endsWith("/accounts"))
+                return route.fulfill({
+                    status: unlocked ? 200 : 401,
+                    json: { accounts: [] },
+                });
+            periods.push(url.searchParams.get("period") ?? "");
+            if (periods.length === 2)
+                return route.fulfill({ status: 500, json: { error: "unavailable" } });
+            return route.fulfill({
+                json: {
+                    clients: {
+                        ["__proto__"]: {
+                            ...totals,
+                            upstreams: {
+                                gateway: { ...totals, models: { example: totals } },
+                            },
+                        },
+                    },
+                },
+            });
+        });
+
+        await page.goto(`${vite.resolvedUrls!.local[0]}admin/`);
+        await page.getByLabel("Admin key").fill("test");
+        expect(periods).toEqual([]);
+        await page.getByRole("button", { name: "Unlock" }).click();
+        const period = page.getByLabel("Usage period");
+        await page.getByText("__proto__").click();
+        expect(await period.inputValue()).toBe("month");
+        await page.getByText("gateway", { exact: true }).click();
+        await page.getByText("example", { exact: true }).waitFor();
+        expect(await page.getByText("30 cached").count()).toBe(3);
+
+        await period.selectOption("week");
+        await page.getByText(/Could not load usage/).waitFor();
+        expect(await page.getByText("No accounts.").isVisible()).toBe(true);
+        await page.getByRole("button", { name: "Refresh usage" }).click();
+        await page.getByText("__proto__").waitFor();
+        expect(periods).toEqual(["month", "week", "week"]);
+
+        await page.getByRole("button", { name: "Log out" }).click();
+        await page.getByLabel("Admin key").waitFor();
+        expect(await page.getByText("__proto__").count()).toBe(0);
+    } finally {
+        await browser.close();
+        await vite.close();
+    }
+}, 30000);

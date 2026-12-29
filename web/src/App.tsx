@@ -7,6 +7,8 @@ import {
     Show,
 } from "solid-js";
 
+import { Usage } from "./Usage";
+
 type Account = {
     id: string;
     provider: "codex" | "codex_legacy";
@@ -48,12 +50,14 @@ export default function App() {
         body?: Record<string, string>,
         method: "GET" | "POST" | "DELETE" = body ? "POST" : "GET",
         adminKey?: string,
+        signal?: AbortSignal,
     ): Promise<T> {
         const headers = new Headers({ "X-Requested-With": "fumo-admin" });
         if (adminKey) headers.set("Authorization", `Bearer ${adminKey}`);
         if (body) headers.set("Content-Type", "application/json");
         const options: RequestInit = {
             method,
+            signal,
             cache: "no-store",
             credentials: "same-origin",
             redirect: "error",
@@ -76,7 +80,7 @@ export default function App() {
                     : "Request failed.",
                 { cause: response.status },
             );
-        // SAFETY: Successful responses follow the gateway account API contract; T is supplied only by its endpoint callers.
+        // SAFETY: Successful responses follow the gateway admin API contract; T is supplied only by its endpoint callers.
         return data as T;
     }
     async function perform(work: () => Promise<void>) {
@@ -419,6 +423,13 @@ export default function App() {
                         </section>
                     )}
                 </Show>
+            </Show>
+            <Show when={unlocked()}>
+                <Usage
+                    load={(period, signal) =>
+                        request(`usage?period=${period}`, undefined, "GET", undefined, signal)
+                    }
+                />
             </Show>
         </main>
     );

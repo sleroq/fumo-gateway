@@ -64,6 +64,12 @@ in
               '';
             };
 
+            include_stream_usage = mkOption {
+              type = types.bool;
+              default = false;
+              description = "Request usage in streaming Chat Completions when the client omits stream_options.include_usage.";
+            };
+
             aliases = mkOption {
               type = types.attrsOf types.nonEmptyStr;
               default = { };

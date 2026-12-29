@@ -5,6 +5,7 @@ mod config;
 mod gateway;
 mod models;
 mod outbound;
+mod usage;
 
 use std::path::Path;
 

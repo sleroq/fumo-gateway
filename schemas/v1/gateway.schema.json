@@ -70,6 +70,11 @@
                     "description": "HTTP(S) API root with a host and optional port (1–65535), without userinfo, query, or fragment. Trailing slashes are removed. Exact URL validity is checked at startup.",
                     "examples": ["https://api.openai.com/v1", "http://127.0.0.1:9090/v1"]
                 },
+                "include_stream_usage": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Request usage in streaming Chat Completions when the client omits stream_options.include_usage. Enable only on upstreams that support it."
+                },
                 "aliases": {
                     "type": "object",
                     "description": "Local model aliases mapped to nonempty native upstream model IDs. Each request performs one alias lookup.",

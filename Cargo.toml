@@ -7,15 +7,19 @@ edition = "2024"
 anyhow = "1"
 axum = "0.8"
 base64 = "0.23"
+futures-util = { version = "0.3", default-features = false }
 http-body-util = "0.1"
 indexmap = "2"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "form", "query", "stream", "socks", "rustls"] }
+rusqlite = { version = "0.44", features = ["bundled"], default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 sha2 = "0.11"
+sse-parse = "0.1"
 subtle = "2"
-tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time", "io-util"] }
+time = { version = "0.3", features = ["parsing", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time", "io-util", "signal"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 zstd = "0.14"

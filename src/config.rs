@@ -31,6 +31,7 @@ pub struct Upstream<A = Auth> {
     pub name: String,
     pub base_url: String,
     pub aliases: IndexMap<String, String>,
+    pub include_stream_usage: bool,
     pub auth: A,
 }
 
@@ -94,6 +95,8 @@ struct UpstreamOptions {
     base_url: String,
     #[serde(default, deserialize_with = "ordered_map")]
     aliases: IndexMap<String, String>,
+    #[serde(default)]
+    include_stream_usage: bool,
     auth: Option<AuthOptions>,
 }
 
@@ -223,6 +226,7 @@ impl Config {
                 name,
                 base_url,
                 aliases: options.aliases,
+                include_stream_usage: options.include_stream_usage,
                 auth,
             });
         }
@@ -306,7 +310,7 @@ fn client(label: String, key: String) -> Client {
     }
 }
 
-fn default_directory(env: &impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
+pub(crate) fn default_directory(env: &impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
     if let Some(xdg) = env("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
         ensure!(Path::new(&xdg).is_absolute(), "invalid state home");
         return Ok(PathBuf::from(xdg).join("fumo-gateway"));

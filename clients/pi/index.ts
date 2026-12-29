@@ -3,6 +3,8 @@ import { createProvider, envApiKeyAuth, getInitialSystemMessage, getSystemMessag
 import { openAICompletionsApi, openAIResponsesApi } from "@earendil-works/pi-ai/compat";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { discoverModels, modelMetadata, nativeModelId, type CatalogEntry } from "../catalog.js";
 
 const catalog = getBuiltinModels("openai");
@@ -244,6 +246,46 @@ export function createFumoProvider({ baseUrl = "http://localhost:8080/v1" }: Fum
   });
 }
 
-export default function (pi: Pick<ExtensionAPI, "registerProvider">) {
+const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const Usage = Type.Object({
+  client: Type.String(), period: Type.String(), requests: count, failures: count, missing_usage: count,
+  input_tokens: count, cached_tokens: count, output_tokens: count, reasoning_tokens: count,
+});
+
+async function usageSummary(response: Response, period: string) {
+  const data: unknown = await response.json();
+  if (!Value.Check(Usage, data) || data.period !== period) return undefined;
+  const window = period === "all" ? "all time" : `this ${period}, UTC`;
+  return `Fumo (${window}): ${data.requests} requests, ${data.failures} failures, ${data.missing_usage} missing usage\n` +
+    `Tokens: ${data.input_tokens} input (${data.cached_tokens} cached), ${data.output_tokens} output (${data.reasoning_tokens} reasoning)`;
+}
+
+export default function (pi: Pick<ExtensionAPI, "registerProvider" | "registerCommand">) {
   pi.registerProvider(createFumoProvider({ baseUrl: process.env.FUMO_BASE_URL }));
+  pi.registerCommand("fumo-usage", {
+    description: "Show Fumo usage for a UTC calendar period (default: month) or all time",
+    async handler(args, ctx) {
+      const period = args.trim() || "month";
+      if (!["day", "week", "month", "all"].includes(period)) {
+        return ctx.ui.notify("Usage: /fumo-usage [day|week|month|all]", "error");
+      }
+
+      try {
+        const auth = (await ctx.modelRegistry.getProviderAuth("fumo"))?.auth;
+        if (!auth?.apiKey || !auth.baseUrl) return ctx.ui.notify("Run /login fumo to view usage.", "error");
+
+        const response = await fetch(`${auth.baseUrl.replace(/\/+$/, "")}/usage?period=${period}`, {
+          headers: { Authorization: `Bearer ${auth.apiKey}` },
+          redirect: "error",
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) return ctx.ui.notify(`Fumo usage failed (HTTP ${response.status}).`, "error");
+        const summary = await usageSummary(response, period);
+        if (!summary) return ctx.ui.notify("Invalid Fumo usage response.", "error");
+        ctx.ui.notify(summary, "info");
+      } catch {
+        ctx.ui.notify("Could not retrieve Fumo usage.", "error");
+      }
+    },
+  });
 }

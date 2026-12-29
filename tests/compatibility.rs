@@ -32,8 +32,8 @@ impl Gateway {
         let directory = tempfile::tempdir().unwrap();
         let mut config = json!({
             "listen": address.to_string(),
-            "clients": {"test": {"key_env": "TEST_CLIENT_KEY"}},
-            "upstreams": {"fixture": {"base_url": base,
+            "clients": {"test": {"key_env": "TEST_CLIENT_KEY"}, "other": {"key_env": "OTHER_KEY"}},
+            "upstreams": {"fixture": {"base_url": base, "include_stream_usage": true,
                 "auth": {"provider": "api_key", "key_env": "TEST_UPSTREAM_KEY"},
                 "aliases": {"alias": "native", "fallback": "missing"}}}
         });
@@ -52,6 +52,7 @@ impl Gateway {
             .env_clear()
             .env("HOME", directory.path())
             .env("TEST_CLIENT_KEY", "client-secret")
+            .env("OTHER_KEY", "second-secret")
             .env("FUMO_ADMIN_KEY", "admin-secret")
             .env("TEST_UPSTREAM_KEY", "upstream-secret")
             .stdout(Stdio::null())
@@ -474,7 +475,161 @@ async fn disconnect_cancels_upstream_without_interrupting_another_stream() {
         }
         assert_eq!(events, b"data: first\n\ndata: [DONE]\n\n");
         server.await.unwrap();
+        let usage = gateway.get("/v1/usage?period=all").send().await.unwrap().json::<Value>().await.unwrap();
+        assert_eq!(usage["requests"], 2);
+        assert_eq!(usage["failures"], 1);
+        assert_eq!(usage["missing_usage"], 2);
     }).await.expect("concurrent cancellation contract timed out");
+}
+
+#[tokio::test]
+async fn usage_accounts_for_native_json_and_streams_and_isolates_clients() {
+    let (origin, base) = listener().await;
+    let gateway = Gateway::start(&base, None).await;
+    let responses = [
+        (
+            "responses",
+            false,
+            r#"{"output":[{"text":"private output"}],"usage":{"input_tokens":9,"input_tokens_details":{"cached_tokens":4},"output_tokens":8,"output_tokens_details":{"reasoning_tokens":2}}}"#,
+        ),
+        (
+            "chat/completions",
+            false,
+            r#"{"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":1}}}"#,
+        ),
+        (
+            "responses",
+            true,
+            "event: response.completed\r\ndata: {\"type\":\"response.completed\",\r\ndata: \"response\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\r\n\r\ndata: [DONE]\n\n",
+        ),
+        (
+            "chat/completions",
+            true,
+            "data: {\"usage\":null}\n\ndata: {\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":6}}\n\ndata: [DONE]\n\n",
+        ),
+    ];
+    let server = tokio::spawn(async move {
+        for (path, stream, body) in responses {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let (headers, sent) = request(&mut socket).await;
+            assert!(headers.starts_with(&format!("POST /prefix/{path} ")));
+            let sent: Value = serde_json::from_str(&sent).unwrap();
+            assert_eq!(sent["model"], "native");
+            if stream && path == "chat/completions" {
+                assert_eq!(sent["stream_options"]["include_usage"], true);
+            } else {
+                assert!(sent.get("stream_options").is_none());
+            }
+            let mime = if stream {
+                "text/event-stream; charset=utf-8"
+            } else {
+                "application/json"
+            };
+            reply(
+                &mut socket,
+                "200 OK",
+                &format!("Content-Type: {mime}\r\n"),
+                body,
+            )
+            .await;
+        }
+        let (mut socket, _) = origin.accept().await.unwrap();
+        let (_, sent) = request(&mut socket).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&sent).unwrap()["stream_options"],
+            json!({"include_usage":false,"other":true})
+        );
+        reply(&mut socket, "429 Too Many Requests", "", "busy").await;
+    });
+    for (path, stream, expected) in responses {
+        let body = json!({"model":"fixture/alias", "input":"private input", "stream":stream});
+        let response = gateway
+            .post(&format!("/v1/{path}"), &body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), expected);
+    }
+    let url = |path: &str| format!("{}{path}", gateway.url);
+    let response = gateway.http.post(url("/v1/chat/completions")).bearer_auth("second-secret")
+        .json(&json!({"model":"fixture/other-model","stream":true,"stream_options":{"include_usage":false,"other":true}})).send().await.unwrap();
+    assert_eq!(response.status(), 429);
+    server.await.unwrap();
+
+    let response = gateway.get("/v1/usage?period=all").send().await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let usage = response.json::<Value>().await.unwrap();
+    assert_eq!(usage["client"], "test");
+    assert_eq!(usage["requests"], 4);
+    assert_eq!(usage["failures"], 0);
+    assert_eq!(usage["input_tokens"], 37);
+    assert_eq!(usage["cached_tokens"], 7);
+    assert_eq!(usage["output_tokens"], 20);
+    assert_eq!(usage["reasoning_tokens"], 3);
+    assert_eq!(usage["missing_usage"], 0);
+    assert!(usage["last_used"].is_number());
+    assert_eq!(
+        usage["upstreams"]["fixture"]["models"]["native"]["requests"],
+        4
+    );
+    assert!(!usage.to_string().contains("other"));
+    let admin = |path: &str| gateway.http.get(url(path)).bearer_auth("admin-secret");
+    let totals = admin("/admin/api/usage?period=all")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(totals["clients"]["test"]["upstreams"], usage["upstreams"]);
+    let other = &totals["clients"]["other"];
+    assert_eq!(other["requests"], 1);
+    assert_eq!(other["failures"], 1);
+    assert_eq!(other["missing_usage"], 1);
+    let filtered = admin("/admin/api/usage?client=other&period=all")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(filtered["clients"], json!({"other":other}));
+    let metrics = admin("/admin/api/metrics")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(metrics.contains(
+        "fumo_input_tokens_total{client=\"test\",upstream=\"fixture\",model=\"native\"} 37\n"
+    ));
+    for text in [totals.to_string(), metrics] {
+        assert!(!text.contains("private"));
+        assert!(!text.contains("secret"));
+    }
+    for path in ["/admin/api/usage", "/admin/api/metrics"] {
+        assert_eq!(gateway.get(path).send().await.unwrap().status(), 401);
+    }
+    assert_eq!(admin("/v1/usage").send().await.unwrap().status(), 401);
+    for query in [
+        "client=other",
+        "period=month&period=week",
+        "period=forever",
+        "from=2025-02-29&to=2025-03-01",
+        "from=2025-03-01",
+        "period=all&from=2024-01-01&to=2024-02-01",
+    ] {
+        assert_eq!(
+            gateway
+                .get(&format!("/v1/usage?{query}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+    }
 }
 
 #[tokio::test]

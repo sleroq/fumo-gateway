@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSupportedThinkingLevels, InMemoryModelsStore, normalizeContext, type Context, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { generateSummary, ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent";
+import { generateSummary, ModelRegistry, ModelRuntime, readStoredCredential, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { parseCatalog } from "../catalog";
 import gatewayCatalog from "../../tests/fixtures/model-catalog.json";
-import { createFumoProvider, toPiModel } from "./index";
+import fumo, { createFumoProvider, toPiModel } from "./index";
 
 const entries = await parseCatalog(Response.json(gatewayCatalog));
 const directories: string[] = [];
@@ -48,6 +48,70 @@ async function discover(baseUrl?: string) {
   return state;
 }
 
+
+function usageCommand(runtime: ModelRuntime) {
+  const registerCommand = mock<ExtensionAPI["registerCommand"]>();
+  fumo({ registerProvider() {}, registerCommand });
+  const [name, command] = registerCommand.mock.calls[0];
+  expect(name).toBe("fumo-usage");
+  const notify = mock<ExtensionCommandContext["ui"]["notify"]>();
+  const ui: Pick<ExtensionCommandContext["ui"], "notify"> = { notify };
+  // SAFETY: the command only uses the registry and UI notifications.
+  const ctx = { modelRegistry: new ModelRegistry(runtime), ui } as ExtensionCommandContext;
+  return { run: (args: string) => command.handler(args, ctx), notify };
+}
+
+const usage = {
+  client: "fixture-client-key", period: "month", requests: 12, failures: 2, missing_usage: 1,
+  input_tokens: 100, cached_tokens: 30, output_tokens: 40, reasoning_tokens: 10,
+  last_used: null, upstreams: [],
+};
+
+test("/fumo-usage uses saved provider auth without a model and reports only validated totals", async () => {
+  const { runtime } = await createRuntime();
+  await runtime.login("fumo", "api_key", {
+    prompt: async ({ type }) => type === "text" ? "https://saved.example.test/v1/" : "fixture-client-key", notify() {},
+  });
+  const { run, notify } = usageCommand(runtime);
+  const fetch = spyOn(globalThis, "fetch");
+  for (const args of ["", "day", "week", "month", "all"]) {
+    const period = args || "month";
+    fetch.mockResolvedValueOnce(Response.json({ ...usage, period }));
+    await run(args);
+    const [url, init] = fetch.mock.calls.at(-1)!;
+    expect(url).toBe(`https://saved.example.test/v1/usage?period=${period}`);
+    expect(init?.method ?? "GET").toBe("GET");
+    expect(init?.redirect).toBe("error");
+    expect(init?.headers).toEqual({ Authorization: "Bearer fixture-client-key" });
+    const label = period === "all" ? "all time" : `this ${period}, UTC`;
+    expect(notify.mock.calls.at(-1)).toEqual([
+      `Fumo (${label}): 12 requests, 2 failures, 1 missing usage\nTokens: 100 input (30 cached), 40 output (10 reasoning)`, "info",
+    ]);
+  }
+});
+
+test("/fumo-usage rejects invalid arguments and missing login locally and keeps failures private", async () => {
+  const { runtime } = await createRuntime();
+  const { run, notify } = usageCommand(runtime);
+  const fetch = spyOn(globalThis, "fetch");
+  await run("day fixture-client-key");
+  await run("");
+  expect(fetch).not.toHaveBeenCalled();
+  await login(runtime);
+  fetch.mockResolvedValueOnce(new Response("fixture-client-key", { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ ...usage, requests: "fixture-client-key" }))
+    .mockRejectedValueOnce(new Error("fixture-client-key"));
+  await run("");
+  await run("");
+  await run("");
+  expect(notify.mock.calls).toEqual([
+    ["Usage: /fumo-usage [day|week|month|all]", "error"],
+    ["Run /login fumo to view usage.", "error"],
+    ["Fumo usage failed (HTTP 401).", "error"],
+    ["Invalid Fumo usage response.", "error"],
+    ["Could not retrieve Fumo usage.", "error"],
+  ]);
+});
 
 test("login saves the gateway URL for discovery and both native adapters after restart", async () => {
   const { runtime, authPath } = await createRuntime();

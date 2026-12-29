@@ -48,7 +48,7 @@ Universal protocol translation, automatic model-family guessing, cross-provider 
 
 ## Current limitations
 
-- Prometheus metrics are not implemented yet.
+- Prometheus exports request, failure and reported usage counters. Latency, time to first token and subscription quota metrics are not implemented yet.
 - Outbound proxies use local destination DNS resolution; remote DNS (`socks5h`) and HTTPS-to-proxy are unsupported. Browser login navigation is not routed through the gateway proxy.
 - Model catalogs are unfiltered and do not assign protocols; clients select the native API. Anthropic Messages and Google-native protocols are not supported.
 - WebSockets would be cool to have for codex but it's probably very complex

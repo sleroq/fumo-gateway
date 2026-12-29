@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     codex::{AuthError, Session},
     config::Client,
+    usage::Store,
 };
 
 pub struct Account {
@@ -30,14 +31,16 @@ pub struct Account {
 pub struct Admin {
     admin: Option<Client>,
     accounts: Vec<Account>,
+    usage: Store,
     sessions: Mutex<HashMap<String, bool>>,
 }
 
 impl Admin {
-    pub fn new(admin: Option<Client>, accounts: Vec<Account>) -> Self {
+    pub fn new(admin: Option<Client>, accounts: Vec<Account>, usage: Store) -> Self {
         Self {
             admin,
             accounts,
+            usage,
             sessions: Mutex::new(HashMap::new()),
         }
     }
@@ -240,6 +243,20 @@ async fn handle(State(admin): State<Arc<Admin>>, request: Request) -> Response {
     }
     if !bearer && !token.is_some_and(|token| admin.lookup(token, false).is_some()) {
         return error(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if path == "/admin/api/usage" && method == Method::GET {
+        let (status, data) = admin.usage.report(request.uri(), None).await;
+        return json_response(status, data);
+    }
+    if path == "/admin/api/metrics" && method == Method::GET {
+        return match admin.usage.metrics().await {
+            Some(metrics) => response(
+                StatusCode::OK,
+                metrics,
+                "text/plain; version=0.0.4; charset=utf-8",
+            ),
+            None => error(StatusCode::SERVICE_UNAVAILABLE, "usage_unavailable"),
+        };
     }
     if path == "/admin/api/accounts" && method == Method::GET {
         let mut accounts = Vec::with_capacity(admin.accounts.len());

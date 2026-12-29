@@ -85,3 +85,61 @@ section {
 [role="alert"] {
     font-weight: 600;
 }
+.usage {
+    font-variant-numeric: tabular-nums;
+}
+.usage select {
+    font: inherit;
+    min-height: 40px;
+    padding-inline: 0.5rem;
+}
+.usage p,
+.usage-row {
+    font-size: 0.875rem;
+}
+.usage-row {
+    display: grid;
+    grid-template-columns: 1.65fr repeat(3, 1fr);
+    gap: 0.5rem;
+    padding: 0.875rem 0 0.875rem 1rem;
+    overflow-wrap: anywhere;
+    text-align: end;
+}
+.usage-row > :first-child {
+    text-align: start;
+}
+.usage-row bdi {
+    white-space: pre-wrap;
+}
+.usage-row small {
+    display: block;
+    font-size: 0.8rem;
+}
+.usage summary,
+.usage > .usage-row,
+.usage details > .usage-row {
+    border-top: 1px solid color-mix(in srgb, GrayText 50%, transparent);
+}
+.usage summary {
+    cursor: pointer;
+    list-style-position: outside;
+    margin-inline-start: 1rem;
+}
+.usage summary > .usage-row {
+    display: inline-grid;
+    width: 100%;
+    vertical-align: middle;
+    padding-inline-start: 0;
+}
+.usage details details {
+    margin-inline-start: 1rem;
+}
+@media (max-width: 39rem) {
+    .usage-row {
+        grid-template-columns: repeat(3, 1fr);
+        text-align: start;
+    }
+    .usage-row > :first-child {
+        grid-column: 1 / -1;
+    }
+}

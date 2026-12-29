@@ -23,12 +23,14 @@ use crate::{
     codex::Session,
     config::{Auth, Client, Config, Upstream},
     models, outbound,
+    usage::Store,
 };
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
 pub(crate) struct Gateway {
     pub(crate) clients: Vec<Client>,
+    pub(crate) usage: Store,
     pub(crate) providers: Vec<Provider>,
     pub(crate) http: reqwest::Client,
 }
@@ -59,7 +61,7 @@ impl Provider {
 }
 
 impl Gateway {
-    fn new(config: Config) -> anyhow::Result<(Arc<Self>, Arc<Admin>)> {
+    fn new(config: Config, usage: Store) -> anyhow::Result<(Arc<Self>, Arc<Admin>)> {
         let http = outbound::client(config.proxy.as_deref())?;
         let mut sessions = HashMap::new();
         let mut accounts = Vec::new();
@@ -96,6 +98,7 @@ impl Gateway {
                     name: upstream.name,
                     base_url: upstream.base_url,
                     aliases: upstream.aliases,
+                    include_stream_usage: upstream.include_stream_usage,
                     auth,
                 },
                 cache: Mutex::default(),
@@ -112,10 +115,11 @@ impl Gateway {
         }
         let gateway = Arc::new(Self {
             clients: config.clients,
+            usage: usage.clone(),
             providers,
             http,
         });
-        Ok((gateway, Arc::new(Admin::new(config.admin, accounts))))
+        Ok((gateway, Arc::new(Admin::new(config.admin, accounts, usage))))
     }
 }
 
@@ -140,7 +144,9 @@ fn absolute_path(path: &Path) -> anyhow::Result<PathBuf> {
 
 pub(crate) async fn serve(config: Config) -> anyhow::Result<()> {
     let listen = config.listen;
-    let (gateway, admin) = Gateway::new(config)?;
+    let directory = crate::config::default_directory(&|name| std::env::var(name).ok())?;
+    let usage = Store::open(&directory, &config.clients).context("opening usage database")?;
+    let (gateway, admin) = Gateway::new(config, usage)?;
     let router = Router::new()
         .route("/healthz", any(health))
         .route("/v1", any(v1))
@@ -153,7 +159,15 @@ pub(crate) async fn serve(config: Config) -> anyhow::Result<()> {
         .await
         .context("listen failed")?;
     eprintln!("event=server_started address={listen}");
-    axum::serve(listener, router).await?;
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = terminate.recv() => (),
+                _ = tokio::signal::ctrl_c() => (),
+            }
+        })
+        .await?;
     Ok(())
 }
 
@@ -177,15 +191,22 @@ async fn v1(State(gateway): State<Arc<Gateway>>, request: Request<Body>) -> Resp
             .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return response;
     };
-    let client = client.to_owned();
     let response = match (request.method(), request.uri().path()) {
         (&Method::GET, "/v1/models") => match models::list(&gateway).await {
             Ok(list) => json_response(StatusCode::OK, list),
             Err(_) => error(StatusCode::BAD_GATEWAY, "model_discovery_unavailable"),
         },
-        (&Method::POST, "/v1/responses") => forward(&gateway, request, "/responses").await,
+        (&Method::GET, "/v1/usage") => {
+            let (status, data) = gateway.usage.report(request.uri(), Some(client)).await;
+            let mut response = json_response(status, data);
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        (&Method::POST, "/v1/responses") => forward(&gateway, client, request, "/responses").await,
         (&Method::POST, "/v1/chat/completions") => {
-            forward(&gateway, request, "/chat/completions").await
+            forward(&gateway, client, request, "/chat/completions").await
         }
         _ => error(StatusCode::NOT_FOUND, "not_found"),
     };
@@ -197,7 +218,7 @@ async fn v1(State(gateway): State<Arc<Gateway>>, request: Request<Body>) -> Resp
     response
 }
 
-async fn forward(gateway: &Gateway, request: Request<Body>, path: &str) -> Response {
+async fn forward(gateway: &Gateway, client: &str, request: Request<Body>, path: &str) -> Response {
     if request
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -244,11 +265,15 @@ async fn forward(gateway: &Gateway, request: Request<Body>, path: &str) -> Respo
     } else {
         None
     };
-    let (provider, body) =
-        match route_request(decoded.as_deref().unwrap_or(&body), &gateway.providers) {
-            Ok(value) => value,
-            Err(reason) => return error(StatusCode::BAD_REQUEST, reason),
-        };
+    let (provider, model, body) = match route_request(
+        decoded.as_deref().unwrap_or(&body),
+        &gateway.providers,
+        path,
+    ) {
+        Ok(value) => value,
+        Err(reason) => return error(StatusCode::BAD_REQUEST, reason),
+    };
+    let attempt = gateway.usage.start(client, &provider.config.name, model);
     let auth_headers = match provider.headers().await {
         Ok(headers) => headers,
         Err(_) => {
@@ -295,13 +320,10 @@ async fn forward(gateway: &Gateway, request: Request<Body>, path: &str) -> Respo
             headers.append(name, value.clone());
         }
     }
-    let body = if status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED {
+    if status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED {
         headers.remove(header::CONTENT_LENGTH);
-        Body::empty()
-    } else {
-        Body::from_stream(upstream.bytes_stream())
-    };
-    let mut response = Response::new(body);
+    }
+    let mut response = Response::new(attempt.body(upstream));
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     response
@@ -327,7 +349,8 @@ fn decode_zstd(body: &[u8]) -> Result<Vec<u8>, (StatusCode, &'static str)> {
 fn route_request<'a>(
     body: &[u8],
     providers: &'a [Provider],
-) -> Result<(&'a Provider, Vec<u8>), &'static str> {
+    path: &str,
+) -> Result<(&'a Provider, String, Vec<u8>), &'static str> {
     let mut value: Value = serde_json::from_slice(body).map_err(|_| "invalid_request")?;
     let model = value
         .get("model")
@@ -347,9 +370,19 @@ fn route_request<'a>(
         .get(native)
         .map_or(native, String::as_str)
         .to_owned();
-    value["model"] = Value::String(native);
+    value["model"] = Value::String(native.clone());
+    if provider.config.include_stream_usage
+        && path == "/chat/completions"
+        && value["stream"] == true
+    {
+        if value.get("stream_options").is_none() {
+            value["stream_options"] = json!({"include_usage":true});
+        } else if let Some(options) = value["stream_options"].as_object_mut() {
+            options.entry("include_usage").or_insert(Value::Bool(true));
+        }
+    }
     let body = serde_json::to_vec(&value).map_err(|_| "invalid_request")?;
-    Ok((provider, body))
+    Ok((provider, native, body))
 }
 
 pub(crate) fn body_error(err: axum::Error) -> Response {
@@ -465,27 +498,32 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let (mut gateway, _admin) = Gateway::new(Config {
-            listen: "127.0.0.1:8080".parse().unwrap(),
-            clients: Vec::new(),
-            admin: None,
-            admin_directory: None,
-            proxy: None,
-            upstreams: vec![
-                Upstream {
-                    name: "siwc".into(),
-                    base_url: "https://api.openai.com/v1".into(),
-                    aliases: Default::default(),
-                    auth: Auth::Codex(directory.path().into()),
-                },
-                Upstream {
-                    name: "legacy".into(),
-                    base_url: "https://chatgpt.com/backend-api/codex".into(),
-                    aliases: [("alias".into(), "gpt-test".into())].into(),
-                    auth: Auth::CodexLegacy(directory.path().into()),
-                },
-            ],
-        })
+        let (mut gateway, _admin) = Gateway::new(
+            Config {
+                listen: "127.0.0.1:8080".parse().unwrap(),
+                clients: Vec::new(),
+                admin: None,
+                admin_directory: None,
+                proxy: None,
+                upstreams: vec![
+                    Upstream {
+                        name: "siwc".into(),
+                        include_stream_usage: false,
+                        base_url: "https://api.openai.com/v1".into(),
+                        aliases: Default::default(),
+                        auth: Auth::Codex(directory.path().into()),
+                    },
+                    Upstream {
+                        name: "legacy".into(),
+                        include_stream_usage: false,
+                        base_url: "https://chatgpt.com/backend-api/codex".into(),
+                        aliases: [("alias".into(), "gpt-test".into())].into(),
+                        auth: Auth::CodexLegacy(directory.path().into()),
+                    },
+                ],
+            },
+            Store::memory(),
+        )
         .unwrap();
         let ProviderAuth::Codex(siwc) = &gateway.providers[0].config.auth else {
             panic!("missing SIWC session")
@@ -604,7 +642,7 @@ mod tests {
             .header("content-type", "text/plain")
             .header("accept-encoding", "gzip")
             .body(Body::from(zstd::stream::encode_all(json!({"model":"legacy/alias","instructions":"custom","input":[],"stream":true,"store":false}).to_string().as_bytes(), 3).unwrap())).unwrap();
-        let response = forward(&gateway, request, "/responses").await;
+        let response = forward(&gateway, "test", request, "/responses").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()[header::CONTENT_TYPE],
@@ -620,10 +658,12 @@ mod tests {
     fn test_gateway(base_url: String) -> Gateway {
         Gateway {
             clients: Vec::new(),
+            usage: Store::memory(),
             providers: vec![Provider {
                 config: Upstream {
                     name: "test".into(),
                     base_url,
+                    include_stream_usage: false,
                     aliases: [("alias".into(), "native".into())].into(),
                     auth: ProviderAuth::None,
                 },
@@ -671,7 +711,7 @@ mod tests {
                 zstd::stream::encode_all(input.as_slice(), 3).unwrap(),
             ))
             .unwrap();
-        let response = forward(&gateway, request, "/responses").await;
+        let response = forward(&gateway, "test", request, "/responses").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), "ok");
         server.await.unwrap();
@@ -693,7 +733,9 @@ mod tests {
                 .body(Body::from(body))
                 .unwrap();
             assert_eq!(
-                forward(&gateway, request, "/responses").await.status(),
+                forward(&gateway, "test", request, "/responses")
+                    .await
+                    .status(),
                 status
             );
         }
@@ -719,6 +761,7 @@ mod tests {
             let provider = Provider {
                 config: Upstream {
                     name: "test".into(),
+                    include_stream_usage: false,
                     base_url: "https://api.openai.com/v1".into(),
                     aliases: Default::default(),
                     auth,

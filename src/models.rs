@@ -269,9 +269,11 @@ mod tests {
             };
             let gateway = Gateway {
                 clients: Vec::new(),
+                usage: crate::usage::Store::memory(),
                 providers: vec![Provider {
                     config: config::Upstream {
                         name: "personal".into(),
+                        include_stream_usage: false,
                         base_url: format!("http://{address}"),
                         aliases: Default::default(),
                         auth: ProviderAuth::Codex(session),

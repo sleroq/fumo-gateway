@@ -34,7 +34,7 @@ test("standalone npm tarballs include shared discovery, declarations and native 
       import { ModelRuntime } from "@earendil-works/pi-coding-agent";
       import { InMemoryModelsStore } from "@earendil-works/pi-ai";
       const registrations = [];
-      pi({ registerProvider(provider) { registrations.push(provider); } });
+      pi({ registerProvider(provider) { registrations.push(provider); }, registerCommand(name) { assert.equal(name, "fumo-usage"); } });
       assert.equal(registrations.length, 1);
       const { loadExtensions, createExtensionRuntime } = await import(new URL("./core/extensions/loader.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
       const host = createExtensionRuntime();
