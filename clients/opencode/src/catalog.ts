@@ -23,7 +23,7 @@ export function toOpenCodeModel(entry: CatalogEntry): Model.Info {
     name: metadata.name,
     package: metadata.api === "openai-completions"
       ? "@opencode/ai/providers/openai-compatible"
-      : "@opencode/ai/providers/openai-compatible-responses",
+      : "@opencode/ai/providers/openai-compatible/responses",
     capabilities: { ...defaults.capabilities, input: metadata.input ?? defaults.capabilities.input },
     limit: { context: metadata.context ?? defaults.limit.context, output: metadata.output ?? defaults.limit.output },
     variants: metadata.efforts?.map((effort) => ({

@@ -22,10 +22,10 @@
     "prepack": "bun run build"
   },
   "dependencies": {
-    "typebox": "1.4.7"
+    "typebox": "1.4.13"
   },
   "peerDependencies": {
-    "@opencode/plugin": "^2.3.0",
+    "@opencode/plugin": "^2.7.0",
     "effect": "^4.1.0"
   },
   "peerDependenciesMeta": {

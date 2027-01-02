@@ -6,12 +6,10 @@ import type { ProviderEditor } from "@opencode/plugin/promise/provider"
 import type { SessionHttpRequest } from "@opencode/plugin/promise/session"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
-import { ai, AIClient } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
-import { provider } from "@opencode/ai/providers/openai-compatible-responses"
+import { ai } from "@opencode/ai"
+import { model } from "@opencode/ai/providers/openai-compatible/responses"
 import { OpenAICompatible } from "@opencode/ai/providers/openai-compatible"
-import { Effect, Layer, Schema, Stream } from "effect"
-import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Schema } from "effect"
 import { parseCatalog } from "../../catalog"
 import fixture from "../../../tests/fixtures/model-catalog.json"
 import plugin, { createFumoPlugin, setupFumo, type FumoContext } from "./index"
@@ -148,32 +146,30 @@ test("native key integration discovers models and restores account-scoped invent
 
 async function nativeRequest(entry: typeof entries[number]) {
   const completions = entry.api === "openai-completions"
-  const configure = completions ? OpenAICompatible.configure : provider.configure
-  const model = configure({
+  const createModel = completions ? OpenAICompatible.model : model
+  const nativeModel = createModel(entry.id, {
     baseURL, apiKey: "test-client-key",
-    http: { body: { prompt_cache_options: { mode: "explicit" }, prompt_cache_retention: "24h", previous_response_id: "resp_old" } },
-  }).model(entry.id)
+    body: { prompt_cache_options: { mode: "explicit" }, prompt_cache_retention: "24h", previous_response_id: "resp_old" },
+  })
+  let outgoing: Request | undefined
   const request = ai.request({
-    model, system: [{ type: "text", text: "Be helpful" }],
+    model: nativeModel, system: [{ type: "text", text: "Be helpful" }],
     messages: [{ role: "system", content: "Updated instructions" }, { role: "user", content: "Hello" }],
     tools: [{ name: "read", description: "Read a file", inputSchema: { type: "object", properties: {} } }],
     maxTokens: 4096, temperature: 0.7, topP: 0.9,
-    providerOptions: { metadata: { test: "value" }, maxToolCalls: 2, topLogprobs: 3, truncation: "auto", reasoningEffort: "high" },
-    promptCacheKey: "session-cache",
+    native: { metadata: { test: "value" }, maxToolCalls: 2, topLogprobs: 3, truncation: "auto", reasoningEffort: "high" },
+    affinity: "session-cache",
   })
-  let outgoing: Request | undefined
-  await Effect.runPromise(ai.stream(request).pipe(
-    Stream.runDrain,
-    Effect.provide(AIClient.layerWith(Layer.succeed(RequestExecutor.Service, {
-      execute: (native) => Effect.gen(function* () {
-        outgoing = yield* HttpClientRequest.toWeb(native).pipe(Effect.orDie)
-        return HttpClientResponse.fromWeb(native, new Response(completions
-          ? 'data: {"id":"chat_test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
-          : 'data: {"type":"response.completed","response":{"id":"resp_test","output":[]}}\n\n',
-        { headers: { "Content-Type": "text/event-stream" } }))
-      }),
-    }))),
-  ))
+  const stream = ai.stream(request, {
+    middleware: async (request) => {
+      outgoing = request
+      return new Response(completions
+        ? 'data: {"id":"chat_test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+        : 'data: {"type":"response.completed","response":{"id":"resp_test","output":[]}}\n\n',
+      { headers: { "Content-Type": "text/event-stream" } })
+    },
+  })
+  await Array.fromAsync(stream)
   if (!outgoing) throw new Error("Native transport did not send a request")
   return outgoing
 }
@@ -190,11 +186,8 @@ test("legacy Responses constraints preserve native flat tools and existing instr
   expect(constraints).toEqual(legacy.request_constraints.responses)
   const outgoing = await nativeRequest(entry)
   const before = await outgoing.clone().json()
-  const existing = await (await constrainResponses(outgoing.clone(), constraints)).json()
-  expect(existing.instructions).toBe(before.instructions)
-  const { instructions: _, ...withoutInstructions } = before
-  const request = new Request(outgoing, { body: JSON.stringify(withoutInstructions) })
-  const body = await (await constrainResponses(request, constraints)).json()
+  expect(before).not.toHaveProperty("instructions")
+  const body = await (await constrainResponses(outgoing, constraints)).json()
   expect(body.instructions).toBe("You are a helpful assistant.")
   expect(body.tools).toEqual(before.tools)
   expect(body.input).toEqual(before.input)
@@ -233,7 +226,8 @@ test("actual native Responses and Completions wire requests follow advertised co
       expect(body).toMatchObject({ stream: true, store: false, reasoning: { effort: "high" }, prompt_cache_key: "session-cache" })
       expect(body.input[0]).toEqual({ type: "additional_tools", role: "developer", tools: before.tools })
       expect(body.input.slice(1)).toEqual(before.input)
-      expect(before.input[0]).toMatchObject({ role: "developer", content: "Updated instructions" })
+      expect(before.input[0]).toMatchObject({ role: "developer", content: "Be helpful" })
+      expect(before.input[1]).toMatchObject({ role: "developer", content: "Updated instructions" })
     } else {
       expect(input.request).toBe(outgoing)
       expect(body).toEqual(before)
