@@ -32,7 +32,7 @@ let
     '';
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-3ubCt56pD0lX+q6DbKvRkc2Nh4fK/qqcZnSOaYnbVy4=";
+    outputHash = "sha256-/Xri77/BQdhUsbU6zq1T43Ln6/eMn4y3Knq36ubSuFk=";
   };
 in
 rustPlatform.buildRustPackage {
