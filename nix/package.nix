@@ -32,7 +32,11 @@ let
     '';
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-ipMxBQqRRKwRVBzoOdFJugJx8dJeKYkmQ7tR3NdAyEk=";
+    outputHash =
+      if stdenvNoCC.hostPlatform.isDarwin then
+        "sha256-/Xri77/BQdhUsbU6zq1T43Ln6/eMn4y3Knq36ubSuFk="
+      else
+        "sha256-ipMxBQqRRKwRVBzoOdFJugJx8dJeKYkmQ7tR3NdAyEk=";
   };
 in
 rustPlatform.buildRustPackage {
